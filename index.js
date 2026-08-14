@@ -1,3 +1,5 @@
+require('dotenv').config();
+
 const port = process.env.PORT || 4000;
 const express = require("express");
 const app = express();
@@ -7,11 +9,39 @@ const multer = require("multer");
 const path = require("path");
 const cors = require("cors");
 
+const mongoUri = process.env.MONGODB_URI || "mongodb://127.0.0.1:27017/e-commerce";
+const jwtSecret = process.env.JWT_SECRET || "secret_ecom";
+const backendBaseUrl = process.env.BACKEND_URL || `http://localhost:${port}`;
+const allowedOrigins = (process.env.CORS_ORIGINS || `http://localhost:${port},http://127.0.0.1:${port}`).split(',').map(origin => origin.trim()).filter(Boolean);
+
 app.use(express.json());
-app.use(cors());
+app.use(cors({
+    origin: function (origin, callback) {
+        if (!origin || allowedOrigins.includes(origin)) {
+            return callback(null, true);
+        }
+        return callback(new Error(`CORS blocked for ${origin}`));
+    },
+    methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'auth-token', 'admin-token']
+}));
 
 // Database Connection With MongoDB
-mongoose.connect("mongodb+srv://ramdhanhadi:gailardia004@cluster0.4gruime.mongodb.net/e-commerce");
+mongoose.connect(mongoUri)
+.then(() => {
+    console.log("MongoDB connected successfully");
+    app.listen(port, (error)=>{
+        if (!error) {
+            console.log("Server is running on Port " + port)
+        } else {
+            console.log("Error : " + error)
+        }
+    });
+})
+.catch((error) => {
+    console.error("MongoDB connection error:", error);
+    process.exit(1);
+});
 
 // API Creation
 
@@ -19,16 +49,6 @@ app.get("/", (req, res)=>{
     res.send("Express App is Running")
 })
 
-const corsOptions = {
-  origin: [
-    'https://website-telaga-ps-frontend-git-master-reymond-hadis-projects.vercel.app/',
-    `http://localhost:${port}`
-  ],
-  methods: ['GET', 'POST', 'PUT', 'DELETE'],
-  allowedHeaders: ['Content-Type', 'Authorization']
-};
-
-app.use(cors(corsOptions));
 
 // Image Storage Engine
 
@@ -46,7 +66,7 @@ app.use('/images', express.static('upload/images'))
 app.post("/upload",upload.single('product'),(req, res)=>{
     res.json({
         success:1,
-        image_url:`http://localhost:${port}/images/${req.file.filename}`
+        image_url:`${backendBaseUrl}/images/${req.file.filename}`
     })
 })
 
@@ -69,10 +89,6 @@ const Product = mongoose.model("Product", {
         type: String,
         required: true,
     },
-    old_price:{
-        type: Number,
-        required: true,
-    },
     new_price:{
         type: Number,
         required: true,
@@ -81,9 +97,10 @@ const Product = mongoose.model("Product", {
         type: Date,
         default:Date.now,
     },
-    available:{
-        type: Boolean,
-        default: true,
+    stock:{
+        type: Number,
+        required: true,
+        default: 0
     },
 })
 
@@ -104,6 +121,7 @@ app.post('/addproduct', async (req, res)=>{
         category:req.body.category,
         new_price:req.body.new_price,
         old_price:req.body.old_price,
+        stock: req.body.stock
     });
     console.log(product);
     await product.save();
@@ -132,6 +150,41 @@ app.get('/allproducts', async (req, res)=>{
     console.log("All Products Fetched");
     res.send(products);
 })
+
+// Endpoint untuk update product
+app.post('/updateproduct', async (req, res) => {
+    try {
+        const { id, new_price, old_price, stock } = req.body;
+
+        // Cari product by id (id adalah product id, bukan _id)
+        const product = await Product.findOne({ id: id });
+        if (!product) {
+            return res.status(404).json({ success: false, message: "Product not found" });
+        }
+
+        // Update field yang diinginkan
+        if (new_price !== undefined) {
+            product.new_price = new_price;
+        }
+        if (old_price !== undefined) {
+            product.old_price = old_price;
+        }
+        if (stock !== undefined) {
+            product.stock = stock;
+        }
+
+        await product.save();
+
+        res.json({ 
+            success: true, 
+            message: "Product updated successfully",
+            product: product
+        });
+    } catch (error) {
+        console.error("Error updating product:", error);
+        res.status(500).json({ success: false, message: "Internal server error" });
+    }
+});
 
 // Schema Creating for User model
 
@@ -204,7 +257,7 @@ app.post('/login', async (req, res) => {
                     id:user.id
                 }
             }
-            const token = jwt.sign(data, 'secret_ecom');
+            const token = jwt.sign(data, jwtSecret);
             res.json({success:true, token})
         } else {
         res.json({success:false, errors:"Wrong Password"})
@@ -237,7 +290,7 @@ app.get('/popular', async (req, res) => {
             res.status(401).send({error:'Please authenticate using the valid token'})
         } else {
             try {
-                const data = jwt.verify(token, 'secret_ecom');
+                const data = jwt.verify(token, jwtSecret);
                 req.user = data.user;
                 next();
             } catch (error) {
@@ -330,6 +383,13 @@ const Transaction = mongoose.model("Transaction", {
     }],
     totalAmount: Number,
     bank: String,
+    address: {
+        street: String,
+        city: String,
+        province: String,
+        postalCode: String,
+        notes: String
+    },
     date: {
         type: Date,
         default: Date.now
@@ -343,7 +403,7 @@ const Transaction = mongoose.model("Transaction", {
 // Endpoint untuk menyimpan transaksi
 app.post('/create-transaction', fetchUser, async (req, res) => {
     try {
-        const { items, totalAmount, bank } = req.body;
+        const { items, totalAmount, bank, address } = req.body;
         
         // Dapatkan user data untuk mendapatkan nomor telepon
         const user = await Users.findById(req.user.id);
@@ -353,13 +413,28 @@ app.post('/create-transaction', fetchUser, async (req, res) => {
                 message: "User not found"
             });
         }
+
+        for (const item of items) {
+            const product = await Product.findOne({ id: item.productId });
+            if (product) {
+                if (product.stock < item.quantity) {
+                    return res.status(400).json({
+                        success: false,
+                        message: `Stok tidak cukup untuk produk ${product.name}`
+                    });
+                }
+                product.stock -= item.quantity;
+                await product.save();
+            }
+        }
         
         const transaction = new Transaction({
             userId: req.user.id,
             userPhone: user.nohp, // Simpan nomor telepon
             items,
             totalAmount,
-            bank
+            bank,
+            address
         });
         
         await transaction.save();
@@ -487,6 +562,121 @@ app.post('/update-transaction-status', async (req, res) => {
         });
     } catch (error) {
         console.error("Error updating transaction status:", error);
+        res.status(500).json({
+            success: false,
+            message: "Internal server error"
+        });
+    }
+});
+
+app.get('/laporanpenjualan', async (req, res) => {
+    try {
+        const { year, month, startDate, endDate } = req.query;
+        
+        // Build date filter
+        let dateFilter = {};
+        if (year && month) {
+            // Filter by specific month
+            const start = new Date(year, month - 1, 1);
+            const end = new Date(year, month, 0, 23, 59, 59);
+            dateFilter = { date: { $gte: start, $lte: end } };
+        } else if (startDate && endDate) {
+            // Filter by custom date range
+            const start = new Date(startDate);
+            const end = new Date(endDate);
+            end.setHours(23, 59, 59, 999);
+            dateFilter = { date: { $gte: start, $lte: end } };
+        } else {
+            // Default: current month
+            const now = new Date();
+            const start = new Date(now.getFullYear(), now.getMonth(), 1);
+            const end = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59);
+            dateFilter = { date: { $gte: start, $lte: end } };
+        }
+
+        // Get transactions with date filter
+        const transactions = await Transaction.find({
+            ...dateFilter,
+            status: { $in: ['completed', 'processing'] } // Only count successful transactions
+        });
+
+        // Calculate summary statistics
+        const totalRevenue = transactions.reduce((sum, t) => sum + t.totalAmount, 0);
+        const totalTransactions = transactions.length;
+        const averageOrderValue = totalTransactions > 0 ? totalRevenue / totalTransactions : 0;
+
+        // Calculate product sales
+        const productSales = {};
+        let totalItemsSold = 0;
+
+        transactions.forEach(transaction => {
+            transaction.items.forEach(item => {
+                const productId = item.productId;
+                if (!productSales[productId]) {
+                    productSales[productId] = {
+                        name: item.name,
+                        quantity: 0,
+                        revenue: 0
+                    };
+                }
+                productSales[productId].quantity += item.quantity;
+                productSales[productId].revenue += item.quantity * item.price;
+                totalItemsSold += item.quantity;
+            });
+        });
+
+        // Get top products
+        const topProducts = Object.values(productSales)
+            .sort((a, b) => b.revenue - a.revenue)
+            .slice(0, 10);
+
+        // Payment method breakdown
+        const paymentMethods = {};
+        transactions.forEach(transaction => {
+            const method = transaction.bank;
+            paymentMethods[method] = (paymentMethods[method] || 0) + 1;
+        });
+
+        // Monthly trend (last 6 months)
+        const monthlyTrend = [];
+        const currentDate = new Date();
+        for (let i = 5; i >= 0; i--) {
+            const date = new Date(currentDate.getFullYear(), currentDate.getMonth() - i, 1);
+            const monthStart = new Date(date.getFullYear(), date.getMonth(), 1);
+            const monthEnd = new Date(date.getFullYear(), date.getMonth() + 1, 0, 23, 59, 59);
+            
+            const monthTransactions = await Transaction.find({
+                date: { $gte: monthStart, $lte: monthEnd },
+                status: { $in: ['completed', 'processing'] }
+            });
+            
+            const monthRevenue = monthTransactions.reduce((sum, t) => sum + t.totalAmount, 0);
+            
+            monthlyTrend.push({
+                month: date.toLocaleDateString('id-ID', { month: 'short', year: 'numeric' }),
+                revenue: monthRevenue,
+                transactions: monthTransactions.length
+            });
+        }
+
+        res.json({
+            success: true,
+            report: {
+                summary: {
+                    totalRevenue,
+                    totalTransactions,
+                    averageOrderValue,
+                    totalItemsSold
+                },
+                topProducts,
+                paymentMethods,
+                monthlyTrend,
+                transactions // Include raw transactions for export
+            }
+        });
+
+    } catch (error) {
+        console.error("Error generating sales report:", error);
         res.status(500).json({
             success: false,
             message: "Internal server error"
