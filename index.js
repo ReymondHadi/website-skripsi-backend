@@ -52,23 +52,31 @@ app.get("/", (req, res)=>{
 
 // Image Storage Engine
 
-const storage = multer.diskStorage({
-    destination: './upload/images',
-    filename:(req,file,cb)=>{
-        return cb(null,`${file.fieldname}_${Date.now()}${path.extname(file.originalname)}`)
-    }
-})
+const { v2: cloudinary } = require('cloudinary');
+const { CloudinaryStorage } = require('multer-storage-cloudinary');
 
-const upload = multer({storage:storage})
+cloudinary.config({
+    cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
+    api_key: process.env.CLOUDINARY_API_KEY,
+    api_secret: process.env.CLOUDINARY_API_SECRET,
+});
 
-// Creating Upload Endpoint for images
-app.use('/images', express.static('upload/images'))
-app.post("/upload",upload.single('product'),(req, res)=>{
+const storage = new CloudinaryStorage({
+    cloudinary: cloudinary,
+    params: {
+        folder: 'ecommerce_products',
+        allowed_formats: ['jpg', 'jpeg', 'png', 'webp'],
+    },
+});
+
+const upload = multer({ storage: storage });
+
+app.post("/upload", upload.single('product'), (req, res) => {
     res.json({
-        success:1,
-        image_url:`${backendBaseUrl}/images/${req.file.filename}`
-    })
-})
+        success: 1,
+        image_url: req.file.path // Cloudinary otomatis kasih URL lengkap di sini
+    });
+});
 
 // Schema for Creating Products
 
